@@ -1,0 +1,29 @@
+# 빌드 결과물
+dist/
+/pumice-cli
+/pumice-cli.exe
+*.exe
+*.test
+*.out
+coverage.*
+
+# pumice-cli가 동기화한 폴더에 만드는 상태, 잠금, 휴지통 (시험 중 저장소 안에 폴더를 만들었을 때 대비)
+.pumice-cli/
+.pumice-cli-*.tmp
+
+# 로그인 설정과 토큰(기기 토큰이 들어 있음)
+config.json
+*.token
+
+# 에디터와 운영체제
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# 로컬 환경
+.env
+.env.*
+go.work
+go.work.sum
