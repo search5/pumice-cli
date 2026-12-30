@@ -63,7 +63,7 @@ const usage = `사용법:
   pumice-cli folders [--json]
   pumice-cli clone [<저장소>] [대상 폴더] [--owner 아이디] [--local 이름|번호|경로] [--overwrite]
                    [--include-hidden=false] [--no-register] [--no-select]
-  pumice-cli select [이름|폴더|번호] [--yes] [--show [--json]] [--clear]
+  pumice-cli select [이름|폴더|번호] [--vault 저장소 [--owner 아이디]] [--yes] [--show [--json]] [--clear]
   pumice-cli register <폴더>
   pumice-cli version
 `
@@ -91,7 +91,7 @@ func Run(args []string, io IO, env Env) int {
 	case "clone", "pull": // pull is the earlier name of clone
 		return cmdPull(ctx, args[1:], io, env)
 	case "select":
-		return cmdSelect(args[1:], io, env)
+		return cmdSelect(ctx, args[1:], io, env)
 	case "version", "--version":
 		fmt.Fprintf(io.Stdout, "pumice-cli %s\n", Version)
 		return exitOK

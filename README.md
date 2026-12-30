@@ -22,7 +22,7 @@ pumice-cli vaults [--json]
 pumice-cli folders [--json]
 pumice-cli clone [<저장소>] [대상 폴더] [--owner 아이디] [--local 이름|번호|경로] [--overwrite]
                  [--include-hidden=false] [--no-register] [--no-select]
-pumice-cli select [이름|폴더|번호] [--yes] [--show [--json]] [--clear]
+pumice-cli select [이름|폴더|번호] [--vault 저장소 [--owner 아이디]] [--yes] [--show [--json]] [--clear]
 pumice-cli register <폴더>
 pumice-cli sync [폴더] [--local 이름|번호|경로] [--yes] [--vault 이름] [--owner 아이디] [--dry-run] [--allow-mass-delete]
                 [--conflict server-wins|client-wins] [--ignore 경로]...
@@ -50,6 +50,11 @@ $ pumice-cli clone Obsidian ~/Documents/Obsidian
   `--clear`로 해제합니다. `clone`은 처음 받은 폴더를 바로 선택합니다(`--no-select`로 끔). 폴더나 `--local`을
   준 `sync`는 그 한 번만 그 폴더를 맞추고 선택은 바꾸지 않습니다. 표준 입력이 터미널이 아니면(cron, 스크립트) 절대
   묻지 않고 빠진 인자를 알리며 종료 코드 2로 끝납니다. `pull`은 `clone`의 옛 이름으로 계속 쓸 수 있습니다.
+- **플러그인으로 쓰던 기존 폴더 연결**: `pumice-cli select`에서 "(연결 안 됨)"인 폴더를 고르면 서버 저장소 목록에서
+  연결할 저장소를 고르게 하고, 첫 동기화(올릴 파일과 받을 파일 수를 보여 주고 확인)를 한 뒤 그 폴더를 동기화
+  대상으로 선택합니다. 스크립트에서는 `select <이름> --vault <저장소> --yes`로 합니다. 같은 서버 저장소를 이미
+  받은 다른 폴더가 있으면 연결하지 않습니다. 같은 폴더를 Pumice 플러그인도 맞추고 있다면 한쪽만 쓰는 편이
+  안전합니다.
 - **같은 저장소는 한 번만 받습니다**: 같은 서버 저장소를 이미 받은 폴더가 옵시디언에 등록되어 있으면 `clone`은
   받지 않고 `sync`를 안내합니다.
 - **옵시디언에 자동 등록**: 처음 받으면 옵시디언의 저장소 목록에 새 폴더를 등록합니다(원본은

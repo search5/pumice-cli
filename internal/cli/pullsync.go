@@ -241,6 +241,9 @@ type syncSettings struct {
 	dryRun, allowMass, yes bool
 	conflict               syncer.Conflict
 	ignore                 []string
+	// pr, when set, is the prompter in use: a second one on the same input would lose what the
+	// first already read ahead.
+	pr *prompt.Prompter
 }
 
 func cmdSync(ctx context.Context, args []string, io IO, env Env) int {
@@ -348,7 +351,11 @@ func syncOne(ctx context.Context, io IO, env Env, c config.Config, dir string, s
 			if !env.Interactive {
 				return usageError(io, "처음 맞추는 폴더는 확인이 필요합니다. 터미널이 아니므로 --yes를 붙여 주세요.")
 			}
-			ok, _ := prompt.New(io.Stdin, io.Stderr).Confirm("진행할까요?")
+			pr := set.pr
+			if pr == nil {
+				pr = prompt.New(io.Stdin, io.Stderr)
+			}
+			ok, _ := pr.Confirm("진행할까요?")
 			if !ok {
 				fmt.Fprintln(io.Stderr, "취소했습니다. 아무것도 바꾸지 않았습니다.")
 				return exitOK

@@ -401,9 +401,11 @@ func TestSelectRefusesUnlinkedMissingAndAmbiguous(t *testing.T) {
 	if code, _, e := l.run("", "select", "Notes", "--yes"); code != 2 || !strings.Contains(e.String(), "모호") {
 		t.Errorf("ambiguous: code = %d, %s", code, e)
 	}
-	if code, _, e := l.run("", "select", plainDir, "--yes"); code != 2 || !strings.Contains(e.String(), "연결") {
-		t.Errorf("unlinked: code = %d, %s", code, e)
+	l.interactive = false
+	if code, _, e := l.run("", "select", plainDir, "--yes"); code != 2 || !strings.Contains(e.String(), "--vault") {
+		t.Errorf("unlinked without --vault: code = %d, %s", code, e)
 	}
+	l.interactive = true
 	if code, _, _ := l.run("", "select", "Gone", "--yes"); code != 2 {
 		t.Errorf("missing: code = %d", code)
 	}
@@ -418,14 +420,13 @@ func TestSelectRefusesUnlinkedMissingAndAmbiguous(t *testing.T) {
 func TestSelectWithoutNameListsEveryVaultAndAsks(t *testing.T) {
 	srv := oneFile(t)
 	l, a, b := twoLinked(t, srv)
-	loose := filepath.Join(t.TempDir(), "Loose")
-	os.MkdirAll(loose, 0o755)
-	l = newLab(t, srv, a, b, loose)
-	code, out, e := l.run("3\n9\n2\n", "select") // 3 is unlinked (refused), 9 doesn't exist, 2 = Beta
+	gone := filepath.Join(t.TempDir(), "Loose")
+	l = newLab(t, srv, a, b, gone)
+	code, out, e := l.run("3\n9\n2\n", "select") // 3 has no folder (refused), 9 doesn't exist, 2 = Beta
 	if code != 0 {
 		t.Fatalf("code = %d, %s", code, e)
 	}
-	for _, want := range []string{"Alpha", "Beta", "Loose", "(연결 안 됨)"} {
+	for _, want := range []string{"Alpha", "Beta", "Loose", "(폴더 없음)"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("list lacks %q:\n%s", want, out)
 		}
@@ -433,8 +434,8 @@ func TestSelectWithoutNameListsEveryVaultAndAsks(t *testing.T) {
 	if got, _ := l.selected(); got.Path != b {
 		t.Errorf("selected = %+v", got)
 	}
-	if !strings.Contains(e.String(), "연결") {
-		t.Errorf("no reason was given for the unlinked vault:\n%s", e)
+	if !strings.Contains(e.String(), "폴더가 없") {
+		t.Errorf("no reason was given for the missing folder:\n%s", e)
 	}
 	_, out, _ = l.run("", "select", "--show")
 	if !strings.Contains(out.String(), b) {
@@ -679,5 +680,180 @@ func TestCloneHelpShowsCloneNotPull(t *testing.T) {
 	_, out, _ := l.run("", "help")
 	if !strings.Contains(out.String(), "pumice-cli clone") || strings.Contains(out.String(), "pumice-cli pull") {
 		t.Errorf("usage:\n%s", out)
+	}
+}
+
+// an Obsidian vault this tool never touched, like one the plugin has been syncing
+func unlinkedVault(t *testing.T, srv *fakeserver.Server) (l *lab, dir string) {
+	t.Helper()
+	dir = filepath.Join(t.TempDir(), "Existing")
+	os.MkdirAll(dir, 0o755)
+	os.WriteFile(filepath.Join(dir, "mine.md"), []byte("local note"), 0o644)
+	return newLab(t, srv, dir), dir
+}
+
+func TestSelectLinksAnExistingFolderThenSelectsIt(t *testing.T) {
+	srv := oneFile(t)
+	l, dir := unlinkedVault(t, srv)
+	// 1 = server vault V, y = start the first sync
+	code, _, e := l.run("1\ny\n", "select", "Existing")
+	if code != 0 {
+		t.Fatalf("code = %d, %s", code, e)
+	}
+	if st, err := state.Load(dir); err != nil || st.Vault != "V" {
+		t.Fatalf("state = %+v, %v", st, err)
+	}
+	if _, ok := srv.Get("mine.md"); !ok {
+		t.Error("the local note was not uploaded")
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "a.md")); err != nil || string(b) != plain {
+		t.Error("the server note was not downloaded")
+	}
+	if got, err := l.selected(); err != nil || got.Path != dir || got.Vault != "V" {
+		t.Errorf("selected = %+v, %v", got, err)
+	}
+}
+
+func TestDecliningTheFirstSyncLinksAndSelectsNothing(t *testing.T) {
+	srv := oneFile(t)
+	l, dir := unlinkedVault(t, srv)
+	code, _, e := l.run("1\nn\n", "select", "Existing")
+	if code != 0 || len(srv.Pushes) != 0 {
+		t.Fatalf("code = %d, pushes = %d, %s", code, len(srv.Pushes), e)
+	}
+	if _, err := state.Load(dir); err == nil {
+		t.Error("a state file was created")
+	}
+	if _, err := l.selected(); !errors.Is(err, target.ErrNone) {
+		t.Error("something was selected")
+	}
+}
+
+func TestLinkingWithoutATerminalNeedsVaultAndYes(t *testing.T) {
+	srv := oneFile(t)
+	l, dir := unlinkedVault(t, srv)
+	l.interactive = false
+	if code, _, e := l.run("", "select", "Existing"); code != 2 || !strings.Contains(e.String(), "--vault") {
+		t.Errorf("no --vault: code = %d, %s", code, e)
+	}
+	if code, _, _ := l.run("", "select", "Existing", "--vault", "V"); code != 2 {
+		t.Errorf("no --yes: code = %d", code)
+	}
+	if len(srv.Pushes) != 0 || len(srv.Downloads) != 0 {
+		t.Error("the server was touched before everything was given")
+	}
+	if code, _, e := l.run("", "select", "Existing", "--vault", "V", "--yes"); code != 0 {
+		t.Fatalf("complete: code = %d, %s", code, e)
+	}
+	if got, _ := l.selected(); got.Path != dir {
+		t.Errorf("selected = %+v", got)
+	}
+}
+
+func TestLinkingFromTheNumberedList(t *testing.T) {
+	srv := oneFile(t)
+	l, dir := unlinkedVault(t, srv)
+	if code, _, e := l.run("1\n1\ny\n", "select"); code != 0 { // folder 1, server vault 1, y
+		t.Fatalf("code = %d, %s", code, e)
+	}
+	if got, _ := l.selected(); got.Path != dir {
+		t.Errorf("selected = %+v", got)
+	}
+}
+
+func TestLinkingRefusesAServerVaultAlreadyClonedElsewhere(t *testing.T) {
+	srv := oneFile(t)
+	root := t.TempDir()
+	clone := filepath.Join(root, "Clone")
+	link(t, clone, "V", "")
+	loose := filepath.Join(root, "Loose")
+	os.MkdirAll(loose, 0o755)
+	l := newLab(t, srv, clone, loose)
+	code, _, e := l.run("", "select", "Loose", "--vault", "V", "--yes")
+	if code != 2 || !strings.Contains(e.String(), clone) {
+		t.Fatalf("code = %d, %s", code, e)
+	}
+	if _, err := state.Load(loose); err == nil {
+		t.Error("a state file was created")
+	}
+}
+
+func TestLinkingNeedsALoginButSelectingALinkedFolderDoesNot(t *testing.T) {
+	srv := oneFile(t)
+	l, _ := unlinkedVault(t, srv)
+	os.Remove(l.cfg)
+	if code, _, _ := l.run("", "select", "Existing", "--vault", "V", "--yes"); code != 3 {
+		t.Errorf("code = %d, want 3", code)
+	}
+	root := t.TempDir()
+	linked := filepath.Join(root, "Linked")
+	link(t, linked, "V", "")
+	l2 := newLab(t, srv, linked)
+	os.Remove(l2.cfg)
+	if code, _, e := l2.run("", "select", "Linked"); code != 0 {
+		t.Errorf("linked folder without login: code = %d, %s", code, e)
+	}
+}
+
+func TestLinkingAnEncryptedVaultIsRefusedAndNotSelected(t *testing.T) {
+	enc := bytes.Repeat([]byte{0xff, 0xfe, 0x80, 0xc3, 0x01}, 20)
+	srv := fakeserver.New(t, []fakeserver.File{{Path: "a.md", Data: append([]byte{1}, enc...)}, {Path: "b.md", Data: append([]byte{2}, enc...)}})
+	l, dir := unlinkedVault(t, srv)
+	l.interactive = false
+	if code, _, _ := l.run("", "select", "Existing", "--vault", "V", "--yes"); code != 5 {
+		t.Errorf("code = %d, want 5", code)
+	}
+	if len(srv.Pushes) != 0 {
+		t.Error("something was uploaded to an encrypted vault")
+	}
+	if _, err := state.Load(dir); err == nil {
+		t.Error("a state file was created")
+	}
+	if _, err := l.selected(); !errors.Is(err, target.ErrNone) {
+		t.Error("selected")
+	}
+}
+
+func TestVaultFlagIsOnlyForUnlinkedFolders(t *testing.T) {
+	l, _, _ := twoLinked(t, oneFile(t))
+	if code, _, _ := l.run("", "select", "Alpha", "--vault", "V", "--yes"); code != 2 {
+		t.Errorf("code = %d", code)
+	}
+}
+
+func TestLinkingThenReplacingAnExistingSelectionAsksOnce(t *testing.T) {
+	srv := oneFile(t)
+	root := t.TempDir()
+	old := filepath.Join(root, "Old")
+	link(t, old, "W", "")
+	fresh := filepath.Join(root, "Fresh")
+	os.MkdirAll(fresh, 0o755)
+	l := newLab(t, srv, old, fresh)
+	l.run("", "select", "Old", "--yes")
+	// server vault 1 (V), y = first sync, n = do not switch
+	code, _, e := l.run("1\ny\nn\n", "select", "Fresh")
+	if code != 0 {
+		t.Fatalf("code = %d, %s", code, e)
+	}
+	if _, err := state.Load(fresh); err != nil {
+		t.Error("the link should stay even though the switch was declined")
+	}
+	if got, _ := l.selected(); got.Path != old {
+		t.Errorf("selection = %+v", got)
+	}
+}
+
+func TestLinkingWarnsAboutTheObsidianPlugin(t *testing.T) {
+	srv := oneFile(t)
+	l, dir := unlinkedVault(t, srv)
+	os.MkdirAll(filepath.Join(dir, ".obsidian", "plugins", "pumice"), 0o755)
+	_, _, e := l.run("1\ny\n", "select", "Existing")
+	if !strings.Contains(e.String(), "플러그인") {
+		t.Errorf("no warning:\n%s", e)
+	}
+	l2, _ := unlinkedVault(t, oneFile(t))
+	_, _, e = l2.run("1\ny\n", "select", "Existing")
+	if strings.Contains(e.String(), "플러그인으로도") {
+		t.Error("warned without a plugin folder")
 	}
 }
