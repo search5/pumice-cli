@@ -13,16 +13,13 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/term"
 
 	"github.com/search5/pumice-cli/internal/api"
 	"github.com/search5/pumice-cli/internal/config"
-	"github.com/search5/pumice-cli/internal/pathsafe"
-	"github.com/search5/pumice-cli/internal/pull"
 	"github.com/search5/pumice-cli/internal/serverurl"
-	"github.com/search5/pumice-cli/internal/state"
-	"github.com/search5/pumice-cli/internal/syncer"
 )
 
 // Version is set at build time with -ldflags "-X github.com/search5/pumice-cli/internal/cli.Version=...".
@@ -46,15 +43,28 @@ type Env struct {
 	ConfigPath string
 	Hostname   string
 	GOOS       string
+	// Home and Getenv locate Obsidian's config folder. With neither, no vaults are found.
+	Home   string
+	Getenv func(string) string
+	// Interactive: standard input is a terminal, so the tool may ask questions.
+	Interactive bool
+	// ObsidianRunning reports whether Obsidian runs. Nil means "unknown", which counts as running.
+	ObsidianRunning func() bool
+	Now             func() time.Time
 }
 
 const usage = `사용법:
   pumice-cli login <서버 주소> [--username 이름] [--password-stdin] [--device-name 이름]
-  pumice-cli sync [폴더] [--vault 이름] [--owner 아이디] [--dry-run] [--allow-mass-delete]
+  pumice-cli sync [폴더] [--local 이름|번호|경로] [--yes] [--vault 이름] [--owner 아이디]
+                  [--dry-run] [--allow-mass-delete]
                   [--conflict server-wins|client-wins] [--ignore 경로]...
   pumice-cli logout
   pumice-cli vaults [--json]
-  pumice-cli pull <저장소> [대상 폴더] [--owner 아이디] [--overwrite] [--include-hidden=false]
+  pumice-cli folders [--json]
+  pumice-cli clone [<저장소>] [대상 폴더] [--owner 아이디] [--local 이름|번호|경로] [--overwrite]
+                   [--include-hidden=false] [--no-register] [--no-select]
+  pumice-cli select [이름|폴더|번호] [--yes] [--show [--json]] [--clear]
+  pumice-cli register <폴더>
   pumice-cli version
 `
 
@@ -74,8 +84,14 @@ func Run(args []string, io IO, env Env) int {
 		return cmdLogout(ctx, io, env)
 	case "vaults":
 		return cmdVaults(ctx, args[1:], io, env)
-	case "pull":
+	case "folders":
+		return cmdFolders(args[1:], io, env)
+	case "register":
+		return cmdRegister(args[1:], io, env)
+	case "clone", "pull": // pull is the earlier name of clone
 		return cmdPull(ctx, args[1:], io, env)
+	case "select":
+		return cmdSelect(args[1:], io, env)
 	case "version", "--version":
 		fmt.Fprintf(io.Stdout, "pumice-cli %s\n", Version)
 		return exitOK
@@ -243,148 +259,6 @@ func cmdVaults(ctx context.Context, args []string, io IO, env Env) int {
 			line += " (초대 대기)"
 		}
 		fmt.Fprintln(io.Stdout, line)
-	}
-	return exitOK
-}
-
-func cmdPull(ctx context.Context, args []string, io IO, env Env) int {
-	p, err := parseArgs(args, map[string]flagKind{"owner": kindString, "overwrite": kindBool, "include-hidden": kindBool})
-	if err != nil {
-		return usageError(io, err.Error())
-	}
-	if len(p.pos) < 1 || len(p.pos) > 2 {
-		return usageError(io, "pull 명령에는 저장소 이름과 선택적으로 대상 폴더를 지정해 주세요.")
-	}
-	vault := p.pos[0]
-	dest := vault
-	if len(p.pos) == 2 {
-		dest = p.pos[1]
-	} else if err := pathsafe.Check(vault, env.GOOS); err != nil {
-		return usageError(io, fmt.Sprintf("저장소 이름을 폴더 이름으로 쓸 수 없으니 대상 폴더를 지정해 주세요: %v", err))
-	}
-	c, code := loadConfig(io, env)
-	if code >= 0 {
-		return code
-	}
-	ep, err := serverurl.Parse(c.Server)
-	if err != nil {
-		fmt.Fprintf(io.Stderr, "설정 파일의 서버 주소가 올바르지 않습니다: %v\n", err)
-		return exitUsage
-	}
-	includeHidden := true
-	if v, ok := p.bools["include-hidden"]; ok {
-		includeHidden = v
-	}
-	res, err := pull.Run(ctx, pull.Options{
-		WSURL: ep.WS, Token: c.DeviceToken, Vault: vault, Owner: p.str["owner"], Dest: dest,
-		Overwrite: p.bools["overwrite"], IncludeHidden: includeHidden, GOOS: env.GOOS,
-		Username: c.Username, DeviceName: c.DeviceName, Progress: io.Stderr,
-	})
-	if errors.Is(err, pull.ErrAuth) {
-		fmt.Fprintln(io.Stderr, "서버가 로그인 정보를 거절했습니다. `pumice-cli login`을 다시 실행해 주세요.")
-		return exitAuth
-	}
-	if errors.Is(err, pull.ErrEncrypted) {
-		fmt.Fprintln(io.Stderr, err)
-		return exitE2EE
-	}
-	if errors.Is(err, pull.ErrConnect) {
-		fmt.Fprintln(io.Stderr, err)
-		return exitConnect
-	}
-	if err != nil {
-		fmt.Fprintln(io.Stderr, err)
-		return exitPartial
-	}
-	for _, r := range res.Rejected {
-		fmt.Fprintf(io.Stderr, "받지 않음: %s (%s)\n", r.Path, r.Reason)
-	}
-	for _, f := range res.Failed {
-		fmt.Fprintf(io.Stderr, "실패: %s\n", f)
-	}
-	skipped := res.Same + res.Different + len(res.Rejected)
-	fmt.Fprintf(io.Stdout, "받음 %d, 건너뜀 %d, 실패 %d\n", res.Downloaded, skipped, len(res.Failed))
-	if len(res.Failed) > 0 || len(res.Rejected) > 0 {
-		return exitPartial
-	}
-	return exitOK
-}
-
-func cmdSync(ctx context.Context, args []string, io IO, env Env) int {
-	p, err := parseArgs(args, map[string]flagKind{
-		"vault": kindString, "owner": kindString, "dry-run": kindBool, "allow-mass-delete": kindBool,
-		"conflict": kindString, "ignore": kindList,
-	})
-	if err != nil {
-		return usageError(io, err.Error())
-	}
-	if len(p.pos) > 1 {
-		return usageError(io, "sync 명령에는 폴더를 하나만 지정해 주세요.")
-	}
-	conflict := syncer.ServerWins
-	switch v := p.str["conflict"]; v {
-	case "", "server-wins":
-	case "client-wins":
-		conflict = syncer.ClientWins
-	default:
-		return usageError(io, fmt.Sprintf("--conflict 값은 server-wins 또는 client-wins여야 합니다: %q", v))
-	}
-	dir := "."
-	if len(p.pos) == 1 {
-		dir = p.pos[0]
-	}
-	c, code := loadConfig(io, env)
-	if code >= 0 {
-		return code
-	}
-	ep, err := serverurl.Parse(c.Server)
-	if err != nil {
-		fmt.Fprintf(io.Stderr, "설정 파일의 서버 주소가 올바르지 않습니다: %v\n", err)
-		return exitUsage
-	}
-	res, err := syncer.Run(ctx, syncer.Options{
-		WSURL: ep.WS, Token: c.DeviceToken, Vault: p.str["vault"], Owner: p.str["owner"], Dest: dir,
-		GOOS: env.GOOS, Hostname: env.Hostname, Username: c.Username, DeviceName: c.DeviceName,
-		DryRun: p.bools["dry-run"], AllowMassDelete: p.bools["allow-mass-delete"], Progress: io.Stderr,
-		Conflict: conflict, Ignore: p.lists["ignore"],
-	})
-	switch {
-	case errors.Is(err, syncer.ErrNoVault):
-		return usageError(io, err.Error())
-	case errors.Is(err, pull.ErrAuth):
-		fmt.Fprintln(io.Stderr, "서버가 로그인 정보를 거절했습니다. `pumice-cli login`을 다시 실행해 주세요.")
-		return exitAuth
-	case errors.Is(err, pull.ErrEncrypted):
-		fmt.Fprintln(io.Stderr, err)
-		return exitE2EE
-	case errors.Is(err, pull.ErrConnect):
-		fmt.Fprintln(io.Stderr, err)
-		return exitConnect
-	case errors.Is(err, state.ErrLocked), errors.Is(err, syncer.ErrMassDelete):
-		fmt.Fprintln(io.Stderr, err)
-		return exitPartial
-	case err != nil:
-		fmt.Fprintln(io.Stderr, err)
-		return exitPartial
-	}
-	for _, r := range res.Rejected {
-		fmt.Fprintf(io.Stderr, "건너뜀: %s (%s)\n", r.Path, r.Reason)
-	}
-	if p.bools["dry-run"] {
-		for _, line := range res.Plan {
-			fmt.Fprintln(io.Stdout, line)
-		}
-		fmt.Fprintf(io.Stdout, "(--dry-run) 계획 %d건, 아무것도 바꾸지 않았습니다\n", len(res.Plan))
-		return exitOK
-	}
-	for _, f := range res.Failed {
-		fmt.Fprintf(io.Stderr, "실패: %s\n", f)
-	}
-	fmt.Fprintf(io.Stdout, "올림 %d, 받음 %d, 삭제 %d, 병합 %d, 충돌 백업 %d, 삭제 되살림 %d, 건너뜀 %d, 실패 %d\n",
-		res.Uploaded, res.Downloaded, res.Deleted, res.Merged, res.ConflictBackups, res.RestoredDeletions,
-		res.Skipped, len(res.Failed))
-	if len(res.Failed) > 0 {
-		return exitPartial
 	}
 	return exitOK
 }

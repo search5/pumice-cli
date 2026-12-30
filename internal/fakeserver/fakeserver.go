@@ -55,6 +55,9 @@ type Server struct {
 	// Downloads holds the path list of every download_req, in order.
 	Downloads [][]string
 	Pushes    []Push
+	// VaultNames and SharedVaults answer the HTTP vault lists (default: one vault named V).
+	VaultNames   []string
+	SharedVaults []map[string]any
 	// RejectPath is reported in every delta's rejectedPaths (a path the server can't store); it is
 	// also dropped from needUpload, as the real server does.
 	RejectPath string
@@ -84,6 +87,22 @@ func New(t *testing.T, files []File) *Server {
 	}
 	up := websocket.Upgrader{}
 	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/admin/vaults":
+			names := s.VaultNames
+			if names == nil {
+				names = []string{"V"}
+			}
+			json.NewEncoder(w).Encode(map[string]any{"vaults": names})
+			return
+		case "/api/vault/shared-with-me":
+			shared := s.SharedVaults
+			if shared == nil {
+				shared = []map[string]any{}
+			}
+			json.NewEncoder(w).Encode(map[string]any{"vaults": shared})
+			return
+		}
 		c, err := up.Upgrade(w, r, nil)
 		if err != nil {
 			return

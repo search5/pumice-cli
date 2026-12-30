@@ -1,6 +1,6 @@
 # pumice-cli
 
-Pumice 서버에 로그인해서 서버에 있는 저장소(vault)를 폴더로 내려받고(`pull`), 필요할 때 한 번씩 서버와
+Pumice 서버에 로그인해서 서버에 있는 저장소(vault)를 폴더로 내려받고(`clone`), 필요할 때 한 번씩 서버와
 양방향으로 맞추는(`sync`) 명령줄 도구입니다. 윈도우, 맥, 리눅스(amd64, arm64)에서 실행 파일 하나로
 동작합니다.
 
@@ -19,8 +19,12 @@ Pumice 서버에 로그인해서 서버에 있는 저장소(vault)를 폴더로 
 ```
 pumice-cli login <서버 주소> [--username 이름] [--password-stdin] [--device-name 이름]
 pumice-cli vaults [--json]
-pumice-cli pull <저장소> [대상 폴더] [--owner 아이디] [--overwrite] [--include-hidden=false]
-pumice-cli sync [폴더] [--vault 이름] [--owner 아이디] [--dry-run] [--allow-mass-delete]
+pumice-cli folders [--json]
+pumice-cli clone [<저장소>] [대상 폴더] [--owner 아이디] [--local 이름|번호|경로] [--overwrite]
+                 [--include-hidden=false] [--no-register] [--no-select]
+pumice-cli select [이름|폴더|번호] [--yes] [--show [--json]] [--clear]
+pumice-cli register <폴더>
+pumice-cli sync [폴더] [--local 이름|번호|경로] [--yes] [--vault 이름] [--owner 아이디] [--dry-run] [--allow-mass-delete]
                 [--conflict server-wins|client-wins] [--ignore 경로]...
 pumice-cli logout
 pumice-cli version
@@ -32,10 +36,27 @@ $ pumice-cli vaults
 Obsidian
 wiki
 team (소유자: bob)
-$ pumice-cli pull Obsidian ~/Documents/Obsidian
+$ pumice-cli clone Obsidian ~/Documents/Obsidian
 받음 1250, 건너뜀 0, 실패 0
 ```
 
+- **이 컴퓨터의 옵시디언 저장소**: 옵시디언이 등록해 둔 저장소 목록(`obsidian.json`)을 읽어 위치를 압니다.
+  `pumice-cli folders`로 이름, 서버 저장소와의 연결 여부, 경로를 봅니다(로그인 없이 됩니다). 설정 폴더는
+  리눅스 `~/.config/obsidian`(플랫팩, 스냅 포함), 맥 `~/Library/Application Support/obsidian`, 윈도우
+  `%APPDATA%\obsidian`이며 환경 변수 `PUMICE_OBSIDIAN_CONFIG`로 바꿀 수 있습니다.
+- **동기화할 저장소는 한 번에 하나**: `pumice-cli select`가 이 컴퓨터의 옵시디언 저장소를 모두 보여 주고(이름을
+  주면 바로) 맞출 저장소를 하나 고릅니다. 이후 인자 없는 `sync`는 어느 폴더에서 실행해도 그 저장소를 맞춥니다.
+  다른 저장소로 바꿀 때는 `select`로 다시 고릅니다(확인을 받습니다). `select --show`로 현재 선택을 보고
+  `--clear`로 해제합니다. `clone`은 처음 받은 폴더를 바로 선택합니다(`--no-select`로 끔). 폴더나 `--local`을
+  준 `sync`는 그 한 번만 그 폴더를 맞추고 선택은 바꾸지 않습니다. 표준 입력이 터미널이 아니면(cron, 스크립트) 절대
+  묻지 않고 빠진 인자를 알리며 종료 코드 2로 끝납니다. `pull`은 `clone`의 옛 이름으로 계속 쓸 수 있습니다.
+- **같은 저장소는 한 번만 받습니다**: 같은 서버 저장소를 이미 받은 폴더가 옵시디언에 등록되어 있으면 `clone`은
+  받지 않고 `sync`를 안내합니다.
+- **옵시디언에 자동 등록**: 처음 받으면 옵시디언의 저장소 목록에 새 폴더를 등록합니다(원본은
+  `obsidian.json.pumice-bak`으로 백업하고 다른 내용은 그대로 둡니다). 옵시디언이 실행 중이면 파일이 덮어써질 수
+  있어 등록하지 않고, 종료한 뒤 `pumice-cli register <폴더>`를 실행하라고 안내합니다. `--no-register`로 끕니다.
+- **처음 맞추는 폴더**: 서버 저장소와 연결되지 않은 폴더를 `sync --vault`로 처음 맞출 때는 올릴 파일과 받을 파일
+  수를 보여 주고 확인을 받습니다(`--yes`로 생략).
 - **로그인**: 비밀번호는 저장하지 않고, 서버가 발급한 기기 토큰만 설정 파일(`os.UserConfigDir` 아래
   `pumice-cli/config.json`, 권한 600)에 저장합니다. 환경 변수 `PUMICE_CLI_CONFIG`로 위치를 바꿀 수 있습니다.
   스크립트에서는 `--password-stdin`으로 비밀번호를 전달합니다.
@@ -53,7 +74,7 @@ $ pumice-cli pull Obsidian ~/Documents/Obsidian
   양쪽이 고쳤으면 `<<<<<<< local`, `=======`, `>>>>>>> remote` 표시를 남기며 병합 전 로컬 버전을 사본으로
   보존합니다. 병합할 수 없는 파일은 `--conflict server-wins`(기본)이면 로컬을 사본으로 보존하고 서버 버전을
   받으며, `client-wins`이면 로컬을 유지하고 서버 버전을 사본으로 저장합니다. 점으로 시작하는 폴더는 훑지
-  않습니다. 북마크와 플러그인 파일은 옵시디언이 직접 맞추므로 `sync`가 건드리지 않습니다(`pull`이 처음
+  않습니다. 북마크와 플러그인 파일은 옵시디언이 직접 맞추므로 `sync`가 건드리지 않습니다(`clone`이 처음
   한 번 받을 뿐입니다). 플러그인과
   같은 제외 목록(`.obsidian/workspace*`, `.obsidian/cache`, `.obsidian/plugins/pumice`, `.trash`)에
   `--ignore`로 경로를 더할 수 있습니다. 서버에서 지울 파일이 비정상적으로 많으면(20개 이상이고 절반 초과) 중단하며,
